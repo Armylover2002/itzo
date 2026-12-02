@@ -189,8 +189,9 @@ const buildMessagePayload = (payload = {}, token) => {
             sound: 'default',
             default_vibrate_timings: true,
             default_light_settings: true,
-            click_action: 'FLUTTER_NOTIFICATION_CLICK',
-            actions: []
+            // Do not add fields outside FCM v1 AndroidNotification (e.g. `actions`): FCM rejects
+            // the whole message with a 400, so no push reaches any platform.
+            click_action: 'FLUTTER_NOTIFICATION_CLICK'
         }
     };
     if (image) {
