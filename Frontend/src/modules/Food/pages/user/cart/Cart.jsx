@@ -111,12 +111,55 @@ const CART_ORDER_NOTE_STORAGE_KEY = "food-cart-order-note-v1"
 const MAINTENANCE_FALLBACK_MESSAGE = "We are coming soon. The app is on maintenance."
 const RECIPIENT_NAME_RE = /^[A-Za-z][A-Za-z\s.'-]{1,49}$/
 
+/** Distance range covering `distanceKm` (same boundaries as the backend's matchFeeRange), or null. */
+const findFallbackFeeRange = (ranges = [], distanceKm = null) => {
+  if (!Number.isFinite(distanceKm) || ranges.length === 0) return null
+  const sortedRanges = [...ranges].sort((a, b) => Number(a.min) - Number(b.min))
+  for (let i = 0; i < sortedRanges.length; i += 1) {
+    const range = sortedRanges[i]
+    const min = Number(range.min)
+    const max = Number(range.max)
+    if (!Number.isFinite(min) || !Number.isFinite(max)) continue
+    const isLastRange = i === sortedRanges.length - 1
+    const inRange = isLastRange
+      ? distanceKm >= min && distanceKm <= max
+      : distanceKm >= min && distanceKm < max
+    if (inRange) return range
+  }
+  return null
+}
+
+/**
+ * Admin free-delivery rule, mirrored from the backend calculateOrder: once any distance range is
+ * marked free, the order must sit in a free range AND (when set) reach the threshold; with no free
+ * range it is just item total >= threshold. The display fallback used to skip this, so whenever
+ * live pricing was missing (first paint, slow/failed calculate) the cart showed a delivery charge
+ * for a cart the backend then delivered free.
+ */
+const resolveFallbackFreeDelivery = ({
+  feeSettings = {},
+  distanceKm = null,
+  subtotal = 0,
+}) => {
+  const ranges = Array.isArray(feeSettings.deliveryFeeRanges) ? feeSettings.deliveryFeeRanges : []
+  const threshold = Number(feeSettings.freeDeliveryThreshold) || 0
+  const anyFreeRangeConfigured = ranges.some((range) => range?.isFree === true)
+  const freeByRange = findFallbackFeeRange(ranges, distanceKm)?.isFree === true
+  const freeByThreshold = threshold > 0 && subtotal >= threshold
+  const isFree = !anyFreeRangeConfigured
+    ? freeByThreshold
+    : threshold > 0
+      ? freeByThreshold && freeByRange
+      : freeByRange
+  return { isFree, unlockableByValue: !anyFreeRangeConfigured || freeByRange }
+}
+
 const resolveFallbackDeliveryFee = ({
   feeSettings = {},
   distanceKm = null,
 }) => {
   const ranges = Array.isArray(feeSettings.deliveryFeeRanges)
-    ? [...feeSettings.deliveryFeeRanges]
+    ? feeSettings.deliveryFeeRanges
     : []
   const rangeFees = ranges
     .map((range) => Number(range?.fee))
@@ -125,21 +168,8 @@ const resolveFallbackDeliveryFee = ({
   const flat = Number(feeSettings.deliveryFee ?? feeSettings.baseDeliveryFee)
   const hasPositiveFlat = Number.isFinite(flat) && flat > 0
 
-  if (Number.isFinite(distanceKm) && ranges.length > 0) {
-    const sortedRanges = ranges.sort((a, b) => Number(a.min) - Number(b.min))
-    for (let i = 0; i < sortedRanges.length; i += 1) {
-      const range = sortedRanges[i]
-      const min = Number(range.min)
-      const max = Number(range.max)
-      const fee = Number(range.fee)
-      const isLastRange = i === sortedRanges.length - 1
-      const inRange = isLastRange
-        ? distanceKm >= min && distanceKm <= max
-        : distanceKm >= min && distanceKm < max
-
-      if (inRange && Number.isFinite(fee)) return fee
-}
-  }
+  const matchedFee = Number(findFallbackFeeRange(ranges, distanceKm)?.fee)
+  if (Number.isFinite(matchedFee)) return matchedFee
 
   if (rangeFees.length > 0) {
     return hasPositiveFlat ? flat : Math.min(...rangeFees)
@@ -1416,15 +1446,25 @@ const resolvedDistanceKm =
   pricing?.deliveryFeeBreakdown?.distanceKm ??
   pricing?.deliveryDistanceKm ??
   roadDistanceKm
+// Range fee before any waiver — also what the "You saved" banner shows when pricing is missing.
+const fallbackDeliveryFeeBeforeWaiver = resolveFallbackDeliveryFee({
+  feeSettings,
+  distanceKm: resolvedDistanceKm,
+})
+const fallbackFreeDelivery = resolveFallbackFreeDelivery({
+  feeSettings,
+  distanceKm: resolvedDistanceKm,
+  subtotal,
+})
 const fallbackDeliveryFee = (() => {
   if (appliedCoupon?.freeDelivery) {
     return 0
   }
+  if (fallbackFreeDelivery.isFree) {
+    return 0
+  }
 
-  return resolveFallbackDeliveryFee({
-    feeSettings,
-    distanceKm: resolvedDistanceKm,
-  })
+  return fallbackDeliveryFeeBeforeWaiver
 })()
 const baseComputedDeliveryFee =
   pricing?.deliveryFee !== undefined && pricing?.deliveryFee !== null
@@ -1437,7 +1477,7 @@ const freeDeliveryRemaining = Math.max(0, freeDeliveryThreshold - subtotal)
 // Not shown when this distance range is not a free one: a bigger cart would not unlock free delivery there.
 const showFreeDeliveryNudge =
   freeDeliveryThreshold > 0 && freeDeliveryRemaining > 0 && deliveryFee > 0 && !isQuickCart && !hasQuickItems &&
-  pricing?.freeDeliveryUnlockableByValue !== false
+  (pricing?.freeDeliveryUnlockableByValue ?? fallbackFreeDelivery.unlockableByValue) !== false
 const quickDeliveryFee = Number(pricing?.quickDeliveryFee || 0) || 0
 const quickEtaLabel = formatQuickEtaWindow(pricing?.etaPromise || pricing?.quickDelivery?.etaPromise)
 const gates = pricing?.quickDelivery?.gates
@@ -3195,7 +3235,7 @@ return (
                 <div className="px-4 py-3 md:px-6 md:py-4 border-b border-dashed border-gray-200 dark:border-gray-800 flex items-center gap-3 bg-[#f4fcf7] dark:bg-green-900/10">
                   <CheckCircle2 className="h-5 w-5 text-green-600 fill-green-600/20" />
                   <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">
-                    You saved {RUPEE_SYMBOL}{Number((pricing?.totalDeliveryFee ?? deliveryFee ?? feeSettings.baseDeliveryFee) || 0).toFixed(2)} on delivery
+                    You saved {RUPEE_SYMBOL}{Number((pricing ? (pricing.totalDeliveryFee ?? deliveryFee) : fallbackDeliveryFeeBeforeWaiver) || 0).toFixed(2)} on delivery
                   </span>
                 </div>
               )}
