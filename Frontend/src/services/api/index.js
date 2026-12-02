@@ -561,6 +561,9 @@ export const adminAPI = {
   createBroadcastNotification: (body = {}) =>
     apiClient.post("/food/admin/notifications/broadcast", body ?? {}, {
       contextModule: "admin",
+      // Inbox writes + FCM delivery run inside this request, so the default 30s
+      // timeout can expire mid-send on a large audience while the server keeps going.
+      timeout: 120000,
     }),
   getBroadcastNotifications: (params = {}) =>
     apiClient.get("/food/admin/notifications/broadcast", {

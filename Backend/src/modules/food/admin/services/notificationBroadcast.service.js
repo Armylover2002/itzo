@@ -265,6 +265,10 @@ const buildNotificationPayload = ({ title, message, link, broadcastId, target })
         title,
         message,
         broadcastId,
+        // Inbox rows are written via a raw-collection upsert, so schema defaults never apply —
+        // without these the rows were stored as source "SYSTEM" with no category.
+        source: 'ADMIN_BROADCAST',
+        category: 'broadcast',
         ...(trimmedLink ? { link: trimmedLink } : {})
     };
 };

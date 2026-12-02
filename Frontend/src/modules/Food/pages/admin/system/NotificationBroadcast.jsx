@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BellRing, Loader2, Search, Send, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { adminAPI } from "@food/api";
 
 const TARGET_OPTIONS = [
@@ -29,6 +30,9 @@ const normalizeRecipients = (response, ownerType, mapper) =>
   getRows(response)
     .map((item) => mapper(item, ownerType))
     .filter((item) => item.ownerId);
+
+const getErrorMessage = (error, fallback) =>
+  error?.response?.data?.message || error?.message || fallback;
 
 const toDateLabel = (value) => {
   const date = value ? new Date(value) : null;
@@ -62,8 +66,9 @@ export default function NotificationBroadcast() {
       setHistoryLoading(true);
       const response = await adminAPI.getBroadcastNotifications({ page: 1, limit: 50 });
       setHistory(response?.data?.data?.items || []);
-    } catch {
+    } catch (error) {
       setHistory([]);
+      toast.error(getErrorMessage(error, "Failed to load broadcast history"));
     } finally {
       setHistoryLoading(false);
     }
@@ -100,8 +105,9 @@ export default function NotificationBroadcast() {
       }));
 
       setAllRecipients([...customers, ...restaurants, ...deliveryPartners]);
-    } catch {
+    } catch (error) {
       setAllRecipients([]);
+      toast.error(getErrorMessage(error, "Failed to load recipients"));
     } finally {
       setRecipientLoading(false);
     }
@@ -151,12 +157,19 @@ export default function NotificationBroadcast() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (!form.title.trim() || !form.message.trim()) return;
-    if (form.targetType === "CUSTOM" && selectedRecipients.length === 0) return;
+    // These checks used to `return` silently, so the button looked dead.
+    if (!form.title.trim() || !form.message.trim()) {
+      toast.error("Title and message are required");
+      return;
+    }
+    if (form.targetType === "CUSTOM" && selectedRecipients.length === 0) {
+      toast.error("Select at least one recipient");
+      return;
+    }
 
     try {
       setSubmitting(true);
-      await adminAPI.createBroadcastNotification({
+      const response = await adminAPI.createBroadcastNotification({
         title: form.title.trim(),
         message: form.message.trim(),
         targetType: form.targetType,
@@ -172,11 +185,29 @@ export default function NotificationBroadcast() {
               }))
             : [],
       });
+
+      // Surface the backend's delivery report — previously ignored, so a broadcast whose
+      // pushes all failed looked identical to a successful one.
+      const report = response?.data?.data?.deliveryReport;
+      const push = report?.push?.summary || {};
+      const recipients = Number(response?.data?.data?.broadcast?.targetCount || 0);
+      const pushDetail = `push sent to ${Number(push.successRecipients || 0)}/${Number(push.attemptedRecipients || 0)}` +
+        (push.recipientsWithoutTokens ? `, ${push.recipientsWithoutTokens} without a device token` : "");
+      if (report?.hasPushDeliveryFailure) {
+        toast.warning(
+          `Broadcast saved to ${recipients} inboxes, but push delivery failed for everyone (${pushDetail}). Check the server's Firebase configuration.`
+        );
+      } else {
+        toast.success(`Broadcast sent to ${recipients} recipients (${pushDetail})`);
+      }
+
       setForm({ title: "", message: "", targetType: "ALL" });
       setSelectedRecipients([]);
       setSearch("");
       window.dispatchEvent(new Event("adminBroadcastUpdated"));
       await loadHistory();
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Failed to send broadcast"));
     } finally {
       setSubmitting(false);
     }
@@ -186,9 +217,12 @@ export default function NotificationBroadcast() {
     if (!id) return;
     try {
       await adminAPI.deleteBroadcastNotification(id);
+      toast.success("Broadcast deleted");
       window.dispatchEvent(new Event("adminBroadcastUpdated"));
       await loadHistory();
-    } catch {}
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Failed to delete broadcast"));
+    }
   };
 
   return (

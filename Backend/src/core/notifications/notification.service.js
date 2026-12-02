@@ -102,7 +102,8 @@ export const createInboxNotifications = async ({
 
     if (!rows.length) return [];
 
-    const expiresAt = computeNotificationExpiresAt(new Date());
+    const now = new Date();
+    const expiresAt = computeNotificationExpiresAt(now);
     const resolvedBroadcastIds = [];
 
     const operations = rows.map((item) => {
@@ -138,6 +139,10 @@ export const createInboxNotifications = async ({
             readAt: null,
             // Keep transactional rows alive when the same event is refreshed.
             expiresAt,
+            // The raw-collection bulkWrite below bypasses mongoose `timestamps`, so stamp them
+            // here (as categoryStatusNotification / fssaiExpiry do). Without createdAt the inbox
+            // sort ({ createdAt: -1 }) has nothing to order by and clients fall back to "now".
+            updatedAt: now,
         };
 
         // Prefer explicit broadcast / dedupe keys. Never collapse unrelated events by title+message
@@ -154,6 +159,9 @@ export const createInboxNotifications = async ({
                         $set: {
                             ...sharedFields,
                             broadcastId,
+                        },
+                        $setOnInsert: {
+                            createdAt: now,
                         },
                     },
                     upsert: true,
@@ -174,6 +182,7 @@ export const createInboxNotifications = async ({
                         $set: sharedFields,
                         $setOnInsert: {
                             broadcastId,
+                            createdAt: now,
                         },
                     },
                     upsert: true,
@@ -192,6 +201,9 @@ export const createInboxNotifications = async ({
                     $set: {
                         ...sharedFields,
                         broadcastId,
+                    },
+                    $setOnInsert: {
+                        createdAt: now,
                     },
                 },
                 upsert: true,

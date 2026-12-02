@@ -230,10 +230,20 @@ const parseFirebaseError = async (response) => {
     }
 };
 
+/** FCM v1 `details[].errorCode` values that mean the token itself can never deliver again. */
+const DEAD_TOKEN_ERROR_CODES = new Set(['UNREGISTERED', 'SENDER_ID_MISMATCH']);
+
 const shouldRemoveTokenFromError = (errorJson, response) => {
     const status = response?.status;
     const message = String(errorJson?.error?.message || '').toUpperCase();
-    return status === 404 || message.includes('UNREGISTERED') || message.includes('INVALID_ARGUMENT');
+    // SENDER_ID_MISMATCH comes back as a 403 whose message is "SenderId mismatch", so neither
+    // the status nor the message check caught it: tokens minted by an older Firebase project
+    // stayed on the profile and failed on every push. Read the machine-readable code instead.
+    const details = Array.isArray(errorJson?.error?.details) ? errorJson.error.details : [];
+    const hasDeadTokenCode = details.some((detail) =>
+        DEAD_TOKEN_ERROR_CODES.has(String(detail?.errorCode || '').toUpperCase())
+    );
+    return status === 404 || hasDeadTokenCode || message.includes('UNREGISTERED') || message.includes('INVALID_ARGUMENT');
 };
 
 const getOwnerModel = (ownerType) => OWNER_MODELS[String(ownerType || '').toUpperCase()] || null;
