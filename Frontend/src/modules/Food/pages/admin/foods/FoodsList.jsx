@@ -174,8 +174,21 @@ export default function FoodsList() {
         return
       }
 
-      const foodsRes = await adminAPI.getFoods({ limit: 1000 })
-      const list = foodsRes?.data?.data?.foods || []
+      // The server caps `limit` at 1000, so a single request silently truncated the list
+      // once food_items grew past that — the oldest items just vanished from this page
+      // (restaurants whose menu predated the cutoff looked empty). Page through until the
+      // server has handed over everything it counted.
+      const FOODS_PAGE_SIZE = 1000
+      const MAX_FOOD_PAGES = 100
+      const list = []
+      for (let page = 1; page <= MAX_FOOD_PAGES; page += 1) {
+        const foodsRes = await adminAPI.getFoods({ page, limit: FOODS_PAGE_SIZE })
+        const payload = foodsRes?.data?.data || {}
+        const batch = toArray(payload.foods)
+        list.push(...batch)
+        const total = Number(payload.total) || 0
+        if (batch.length < FOODS_PAGE_SIZE || list.length >= total) break
+      }
       const approvedOnly = Array.isArray(list)
         ? list.filter((f) => String(f?.approvalStatus || "").toLowerCase() === "approved")
         : []

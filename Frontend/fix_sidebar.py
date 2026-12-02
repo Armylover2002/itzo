@@ -1,6 +1,6 @@
 import re
 
-path = 'c:/Users/trish/Desktop/Blaze_New/Frontend/src/shared/layout/Sidebar.jsx'
+path ='c:/Users/trish/Desktop/Blaze_New/Frontend/src/shared/layout/Sidebar.jsx'
 
 with open(path, 'r', encoding='utf-8') as f:
     text = f.read()

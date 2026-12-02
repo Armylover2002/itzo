@@ -5133,7 +5133,9 @@ export async function getFoods(query) {
 
     const [list, total] = await Promise.all([
         FoodItem.find(filter)
-            .sort({ createdAt: -1 })
+            // `_id` tiebreaker keeps skip/limit pagination stable: without it, items sharing
+            // a createdAt can shift between pages, so some repeat and others are never returned.
+            .sort({ createdAt: -1, _id: -1 })
             .skip(skip)
             .limit(limit)
             .lean(),
