@@ -42,9 +42,9 @@ const isMobileCheckout = () => {
 };
 
 /**
- * Mobile browsers may block checkout.open() when it follows the async order
- * request. Ask for one fresh tap, then call Razorpay synchronously from that
- * tap handler so the browser keeps the user-activation permission.
+ * Open checkout straight away on every device. Mobile browsers may refuse
+ * checkout.open() when it follows the async order request (the user-activation
+ * from the tap has expired), so only then fall back to asking for one fresh tap.
  */
 const openRazorpayCheckout = (razorpay, options) => {
   if (!isMobileCheckout()) {
@@ -52,6 +52,21 @@ const openRazorpayCheckout = (razorpay, options) => {
     return;
   }
 
+  try {
+    razorpay.open();
+    return;
+  } catch (error) {
+    console.warn('Direct Razorpay open was blocked, asking for a tap:', error);
+  }
+
+  showTapToOpenPrompt(razorpay, options);
+};
+
+/**
+ * Fallback prompt: Razorpay is opened synchronously from this tap handler so
+ * the browser keeps the user-activation permission.
+ */
+const showTapToOpenPrompt = (razorpay, options) => {
   const overlay = document.createElement('div');
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
@@ -176,7 +191,7 @@ export const initRazorpayPayment = async (options) => {
 
     openRazorpayCheckout(razorpay, options);
 
-    console.log(isMobileCheckout() ? 'Razorpay checkout is ready to open' : 'Razorpay checkout opened successfully');
+    console.log('Razorpay checkout opened');
     console.log('Razorpay options:', {
       key: razorpayOptions.key ? 'Present' : 'Missing',
       amount: razorpayOptions.amount,
