@@ -1189,10 +1189,8 @@ export default function RestaurantsList() {
 
   /**
    * Seed the shift editor from restaurant.outletTimings (day-keyed, `{Monday: {isOpen, shifts}}`)
-   * by grouping days that share an identical first shift into one shift card. This is a
-   * best-effort seed for this "quick edit" form — a restaurant with genuinely different
-   * shift times on different days will only show its per-day shift[0] here, same as the
-   * flat openingTime/closingTime fields this replaces. Falls back to a single card built
+   * by grouping days that share an identical shift into one shift card (every shift of each
+   * day is included, so multi-slot schedules round-trip intact). Falls back to a single card built
    * from the flat opening/closing time + openDays when outletTimings isn't available.
    */
   const buildShiftsSeed = (restaurant, openingTimeValue, closingTimeValue) => {
@@ -1202,11 +1200,15 @@ export default function RestaurantsList() {
       const cardsByKey = new Map()
       OUTLET_TIMINGS_DAY_ORDER.forEach((fullDay, idx) => {
         const dayInfo = timingsMap[fullDay]
-        const shift = dayInfo && dayInfo.isOpen !== false && Array.isArray(dayInfo.shifts) ? dayInfo.shifts[0] : null
-        if (!shift?.openingTime || !shift?.closingTime) return
-        const key = `${shift.openingTime}-${shift.closingTime}`
-        if (!cardsByKey.has(key)) cardsByKey.set(key, { openingTime: shift.openingTime, closingTime: shift.closingTime, days: [] })
-        cardsByKey.get(key).days.push(SHIFT_DAY_LABELS[idx])
+        const dayShifts = dayInfo && dayInfo.isOpen !== false && Array.isArray(dayInfo.shifts) ? dayInfo.shifts : []
+        // Seed every shift of the day (not just shift[0]) so extra slots survive a re-save
+        dayShifts.forEach((shift) => {
+          if (!shift?.openingTime || !shift?.closingTime) return
+          const key = `${shift.openingTime}-${shift.closingTime}`
+          if (!cardsByKey.has(key)) cardsByKey.set(key, { openingTime: shift.openingTime, closingTime: shift.closingTime, days: [] })
+          const card = cardsByKey.get(key)
+          if (!card.days.includes(SHIFT_DAY_LABELS[idx])) card.days.push(SHIFT_DAY_LABELS[idx])
+        })
       })
       if (cardsByKey.size) return [...cardsByKey.values()]
     }
