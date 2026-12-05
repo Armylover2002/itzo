@@ -121,7 +121,9 @@ export default function AdminNavbar({ onMenuClick }) {
 
     setSearchOpen(false);
     setSearchQuery("");
-    navigate(result.path);
+    // Older backend builds return /admin/food/* paths; admin panel lives at /ecs/food/*
+    const path = String(result.path || "").replace(/^\/admin\/food\//, "/ecs/food/");
+    navigate(path || "/ecs/food");
   };
 
   const handleRecentClick = (term) => {

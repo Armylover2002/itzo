@@ -384,7 +384,7 @@ export async function globalSearch(query = '') {
         type: 'Order',
         title: `#${o.orderId}`,
         description: `Status: ${o.orderStatus}`,
-        path: `/admin/food/orders/all?orderId=${o._id}`
+        path: `/ecs/food/orders/all?orderId=${o._id}`
     }));
 
     users.forEach(u => results.push({
@@ -392,7 +392,7 @@ export async function globalSearch(query = '') {
         type: 'User',
         title: u.name || 'Unnamed',
         description: `${u.email || u.phone || ''}`,
-        path: `/admin/food/customers?userId=${u._id}`
+        path: `/ecs/food/customers?userId=${u._id}`
     }));
 
     restaurants.forEach(r => results.push({
@@ -400,7 +400,7 @@ export async function globalSearch(query = '') {
         type: 'Restaurant',
         title: r.restaurantName,
         description: `${r.area || ''}, ${r.city || ''} (${r.status})`,
-        path: `/admin/food/restaurants?restaurantId=${r._id}`
+        path: `/ecs/food/restaurants?restaurantId=${r._id}`
     }));
 
     items.forEach(i => results.push({
@@ -408,7 +408,7 @@ export async function globalSearch(query = '') {
         type: 'Product',
         title: i.name,
         description: `Price: ₹${i.price}`,
-        path: `/admin/food/foods?productId=${i._id}`
+        path: `/ecs/food/foods?productId=${i._id}`
     }));
 
     categories.forEach(c => results.push({
@@ -416,7 +416,7 @@ export async function globalSearch(query = '') {
         type: 'Category',
         title: c.name,
         description: 'Menu Category',
-        path: `/admin/food/categories`
+        path: `/ecs/food/categories`
     }));
 
     addons.forEach(a => results.push({
@@ -424,7 +424,7 @@ export async function globalSearch(query = '') {
         type: 'Addon',
         title: a.name,
         description: `Price: ₹${a.price}`,
-        path: `/admin/food/addons`
+        path: `/ecs/food/addons`
     }));
 
     return results;
