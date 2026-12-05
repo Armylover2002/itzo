@@ -30,6 +30,26 @@ const persistRestaurantOnlineStatus = (isOnline) => {
   }
 }
 
+const timeStrToMinutes = (value) => {
+  const [h, m] = String(value || "").split(":").map(Number)
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null
+}
+
+// All shifts for a day; falls back to the legacy single opening/closing window
+const getDayShifts = (dayData) => {
+  const shifts = Array.isArray(dayData?.shifts) && dayData.shifts.length
+    ? dayData.shifts
+    : [{ openingTime: dayData?.openingTime, closingTime: dayData?.closingTime }]
+  return shifts.filter((s) => timeStrToMinutes(s?.openingTime) !== null && timeStrToMinutes(s?.closingTime) !== null)
+}
+
+const isTimeWithinShift = (nowMinutes, shift) => {
+  const open = timeStrToMinutes(shift.openingTime)
+  const close = timeStrToMinutes(shift.closingTime)
+  if (close > open) return nowMinutes >= open && nowMinutes <= close
+  // Overnight shift (e.g. 18:00 - 02:00)
+  return nowMinutes >= open || nowMinutes <= close
+}
 
 export default function RestaurantStatus() {
   const navigate = useNavigate()
@@ -148,24 +168,15 @@ export default function RestaurantStatus() {
         return
       }
 
-      if (!dayData.openingTime || !dayData.closingTime) {
+      const dayShifts = getDayShifts(dayData)
+      if (!dayShifts.length) {
         setIsDayClosed(false)
         setIsWithinTimings(true)
         return
       }
 
-      const [openHour, openMinute] = dayData.openingTime.split(':').map(Number)
-      const [closeHour, closeMinute] = dayData.closingTime.split(':').map(Number)
-      
-      const openingTimeInMinutes = openHour * 60 + openMinute
-      const closingTimeInMinutes = closeHour * 60 + closeMinute
-
-      let isWithin = false
-      if (closingTimeInMinutes > openingTimeInMinutes) {
-        isWithin = currentTimeInMinutes >= openingTimeInMinutes && currentTimeInMinutes <= closingTimeInMinutes
-      } else {
-        isWithin = currentTimeInMinutes >= openingTimeInMinutes || currentTimeInMinutes <= closingTimeInMinutes
-      }
+      // Open if the current time falls inside ANY of today's shifts (not just the first one)
+      const isWithin = dayShifts.some((shift) => isTimeWithinShift(currentTimeInMinutes, shift))
 
       setIsDayClosed(false)
       setIsWithinTimings(isWithin)
@@ -379,10 +390,17 @@ export default function RestaurantStatus() {
     // Single source of truth: outlet timings
     if (outletTimings && outletTimings[currentDayFull]) {
       const dayData = outletTimings[currentDayFull]
-      if (dayData.isOpen && dayData.openingTime && dayData.closingTime) {
+      const dayShifts = dayData.isOpen ? getDayShifts(dayData) : []
+      if (dayShifts.length) {
+        // Show the shift we're in right now, else the next upcoming one, else the first
+        const nowMinutes = now.getHours() * 60 + now.getMinutes()
+        const shift =
+          dayShifts.find((s) => isTimeWithinShift(nowMinutes, s)) ||
+          dayShifts.find((s) => timeStrToMinutes(s.openingTime) > nowMinutes) ||
+          dayShifts[0]
         return {
-          openingTime: formatTime12Hour(dayData.openingTime),
-          closingTime: formatTime12Hour(dayData.closingTime)
+          openingTime: formatTime12Hour(shift.openingTime),
+          closingTime: formatTime12Hour(shift.closingTime)
         }
       }
     }
