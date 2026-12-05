@@ -293,23 +293,32 @@ export default function RestaurantNavbar({
 
       const dayData = outletTimings[currentDayFull]
       
-      if (!dayData || dayData.isOpen === false || !dayData.openingTime || !dayData.closingTime) {
+      if (!dayData || dayData.isOpen === false) {
         setIsWithinTimings(false)
         return
       }
 
-      const [openHour, openMinute] = dayData.openingTime.split(':').map(Number)
-      const [closeHour, closeMinute] = dayData.closingTime.split(':').map(Number)
-      
-      const openingTimeInMinutes = openHour * 60 + openMinute
-      const closingTimeInMinutes = closeHour * 60 + closeMinute
-
-      let isWithin = false
-      if (closingTimeInMinutes > openingTimeInMinutes) {
-        isWithin = currentTimeInMinutes >= openingTimeInMinutes && currentTimeInMinutes <= closingTimeInMinutes
-      } else {
-        isWithin = currentTimeInMinutes >= openingTimeInMinutes || currentTimeInMinutes <= closingTimeInMinutes
+      const toMinutes = (value) => {
+        const [h, m] = String(value || '').split(':').map(Number)
+        return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null
       }
+      // Check every shift of the day, not just the first one
+      const dayShifts = (Array.isArray(dayData.shifts) && dayData.shifts.length
+        ? dayData.shifts
+        : [{ openingTime: dayData.openingTime, closingTime: dayData.closingTime }]
+      ).filter((s) => toMinutes(s?.openingTime) !== null && toMinutes(s?.closingTime) !== null)
+
+      if (!dayShifts.length) {
+        setIsWithinTimings(false)
+        return
+      }
+
+      const isWithin = dayShifts.some((s) => {
+        const open = toMinutes(s.openingTime)
+        const close = toMinutes(s.closingTime)
+        if (close > open) return currentTimeInMinutes >= open && currentTimeInMinutes <= close
+        return currentTimeInMinutes >= open || currentTimeInMinutes <= close
+      })
 
       setIsWithinTimings(isWithin)
     }
