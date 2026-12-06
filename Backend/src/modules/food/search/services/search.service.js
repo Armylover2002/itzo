@@ -51,6 +51,11 @@ const buildZoneRestaurantConstraint = async (zoneIdRaw) => {
     return { $or: zoneClauses };
 };
 
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Cap on dishes returned for a category tap.
+const CATEGORY_ITEMS_MAX = 300;
+
 // Light in-memory copy of approved dish names for the typo-tolerant fallback; a few hundred rows.
 const DISH_INDEX_TTL_MS = 5 * 60 * 1000;
 const DISH_INDEX_MAX = 20000;
@@ -135,7 +140,7 @@ export const searchUnified = async (query = {}, options = {}) => {
 
     const skip = (page - 1) * limit;
     const term = String(q || '').trim();
-    const regex = term ? new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+    const regex = term ? new RegExp(escapeRegex(term), 'i') : null;
 
     // 1. Initial Filter
     const restaurantFilter = { 
@@ -170,12 +175,24 @@ export const searchUnified = async (query = {}, options = {}) => {
     let restaurantDetailsMap = new Map();
 
     // 2. Handle Category Filtering (Restaurants don't have categoryId, FoodItems do)
+    let catFoodItems = null;
     if (categoryId && mongoose.Types.ObjectId.isValid(categoryId)) {
-        const catFoodItems = await FoodItem.find({ 
-            categoryId: new mongoose.Types.ObjectId(categoryId),
-            approvalStatus: 'approved' 
-        }).select('restaurantId').lean();
-        
+        const catObjectId = new mongoose.Types.ObjectId(categoryId);
+        // Some items only carry the category name (restaurant-created copies), so match on that too.
+        const category = await FoodCategory.findById(catObjectId).select('name').lean();
+        const categoryMatch = [{ categoryId: catObjectId }];
+        if (category?.name) {
+            categoryMatch.push({ categoryName: new RegExp(`^${escapeRegex(category.name.trim())}$`, 'i') });
+        }
+
+        const itemFilter = { approvalStatus: 'approved', isAvailable: { $ne: false }, $or: categoryMatch };
+        if (isVeg === 'true') itemFilter.foodType = 'Veg';
+
+        catFoodItems = await FoodItem.find(itemFilter)
+            .select('name description price originalPrice image images foodType restaurantId')
+            .limit(CATEGORY_ITEMS_MAX)
+            .lean();
+
         const catRestaurantIds = [...new Set(catFoodItems.map(f => f.restaurantId.toString()))];
         if (catRestaurantIds.length > 0) {
             restaurantFilter._id = { $in: catRestaurantIds.map(id => new mongoose.Types.ObjectId(id)) };
@@ -183,7 +200,7 @@ export const searchUnified = async (query = {}, options = {}) => {
             // No food items in this category -> No restaurants
             return {
                 success: true,
-                data: { restaurants: [], total: 0, page: parseInt(page), limit: parseInt(limit) }
+                data: { restaurants: [], items: [], total: 0, page: parseInt(page), limit: parseInt(limit) }
             };
         }
     }
@@ -296,11 +313,43 @@ export const searchUnified = async (query = {}, options = {}) => {
         results.sort((a, b) => (a.distanceScore || 999) - (b.distanceScore || 999));
     }
 
-    // ... (rest of logic up to result formation)
+    // Category tap: every dish of that category from restaurants that pass the zone/listing filters.
+    let items;
+    if (catFoodItems) {
+        const allowedRestaurants = await FoodRestaurant.find(restaurantFilter)
+            .select('restaurantName profileImage rating estimatedDeliveryTime')
+            .lean();
+        const restaurantById = new Map(allowedRestaurants.map((r) => [String(r._id), r]));
+        // Nearest restaurants first, when the result list was distance-sorted.
+        const rank = new Map(results.map((r, i) => [String(r._id), i]));
+
+        items = catFoodItems
+            .filter((f) => {
+                const r = restaurantById.get(String(f.restaurantId));
+                if (!r) return false;
+                return !regex || regex.test(f.name) || regex.test(r.restaurantName || '');
+            })
+            .sort((a, b) => (rank.get(String(a.restaurantId)) ?? 1e9) - (rank.get(String(b.restaurantId)) ?? 1e9))
+            .map((f) => {
+                const r = restaurantById.get(String(f.restaurantId));
+                return {
+                    ...f,
+                    restaurant: {
+                        _id: r._id,
+                        restaurantName: r.restaurantName,
+                        profileImage: r.profileImage,
+                        rating: r.rating,
+                        estimatedDeliveryTime: r.estimatedDeliveryTime,
+                    },
+                };
+            });
+    }
+
     const finalResult = {
         success: true,
         data: {
             restaurants: results.slice(skip, skip + limit),
+            ...(items ? { items } : {}),
             total: results.length,
             page: parseInt(page),
             limit: parseInt(limit),

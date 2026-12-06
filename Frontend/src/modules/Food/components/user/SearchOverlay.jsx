@@ -8,10 +8,42 @@ import { useVoiceSearch } from "@food/hooks/useVoiceSearch"
 
 const SEARCH_HISTORY_KEY = "user_recent_searches_v1"
 
+// Relative upload paths need the backend origin; restaurant/dish images are plain strings.
+const getMediaUrl = (value) => {
+  const url = typeof value === "string"
+    ? value
+    : value?.url || value?.secure_url || value?.imageUrl || value?.image || value?.src || ""
+  if (!url) return ""
+  if (/^(https?:|data:|blob:)/.test(url)) return url
+  const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api/v1"
+  const origin = apiBase.split("/api/v1")[0]
+  return `${origin}${url.startsWith("/") ? url : `/${url}`}`
+}
+
+// The home page has already detected the user's zone and location; reuse them so the
+// overlay lists the same restaurants the search page (and the home feed) will show.
+const readSearchContext = () => {
+  const params = {}
+  try {
+    const zoneId = localStorage.getItem("userZoneId")
+    if (zoneId) params.zoneId = zoneId
+    const loc = JSON.parse(localStorage.getItem("userLocation") || "null")
+    if (Number.isFinite(Number(loc?.latitude)) && Number.isFinite(Number(loc?.longitude))) {
+      params.lat = loc.latitude
+      params.lng = loc.longitude
+    }
+  } catch {
+    // Ignore malformed storage.
+  }
+  return params
+}
+
 export default function SearchOverlay({ isOpen, onClose, searchValue, onSearchChange }) {
   const navigate = useNavigate()
   const inputRef = useRef(null)
+  const searchSeqRef = useRef(0)
   const [filteredFoods, setFilteredFoods] = useState([])
+  const [categories, setCategories] = useState([])
   const [recentSuggestions, setRecentSuggestions] = useState([])
   const [loadingFoods, setLoadingFoods] = useState(false)
   const [debouncedSearch, setDebouncedSearch] = useState(searchValue)
@@ -50,36 +82,45 @@ export default function SearchOverlay({ isOpen, onClose, searchValue, onSearchCh
 
   useEffect(() => {
     if (!isOpen) return
+    let cancelled = false
+    const { zoneId } = readSearchContext()
+    searchAPI.getAdminCategories(zoneId ? { zoneId } : {})
+      .then((res) => {
+        if (!cancelled) setCategories(res.data?.data?.categories || [])
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([])
+      })
+    return () => { cancelled = true }
+  }, [isOpen])
 
-    const getImageUrl = (value) => {
-      if (!value) return ""
-      if (typeof value === "string") return value
-      if (typeof value === "object") {
-        return value.url || value.secure_url || value.imageUrl || value.image || value.src || ""
-      }
-      return ""
-    }
+  useEffect(() => {
+    if (!isOpen) return
 
     const fetchSearch = async () => {
+      // Typing fires overlapping requests; only the newest one may write the grid.
+      const seq = ++searchSeqRef.current
       setLoadingFoods(true)
       try {
-        const res = await searchAPI.unifiedSearch({ q: debouncedSearch, limit: 30 })
+        const res = await searchAPI.unifiedSearch({ q: debouncedSearch, limit: 30, ...readSearchContext() })
+        if (seq !== searchSeqRef.current) return
         const data = res.data?.data?.restaurants || []
-        
+
         const formatted = []
         data.forEach(item => {
           if (item.matchType === 'food' || item.matchType === 'dish' || item.matchedDish) {
              formatted.push({
                id: item.matchedDishId || `food-${item._id}`,
                name: String(item.matchedDish || item.restaurantName).trim(),
-               image: getImageUrl(item.matchedDishImage) || getImageUrl(item.profileImage?.url),
+               image: getMediaUrl(item.matchedDishImage) || getMediaUrl(item.profileImage),
                type: 'dish',
              })
           } else {
              formatted.push({
                id: item._id || item.restaurantId,
+               restaurantId: item._id || item.restaurantId,
                name: String(item.restaurantName || item.name).trim(),
-               image: getImageUrl(item.profileImage?.url) || getImageUrl(item.coverImages?.[0]),
+               image: getMediaUrl(item.profileImage) || getMediaUrl(item.coverImages?.[0]),
                type: 'restaurant',
              })
           }
@@ -97,9 +138,9 @@ export default function SearchOverlay({ isOpen, onClose, searchValue, onSearchCh
         
         setFilteredFoods(unique)
       } catch {
-        setFilteredFoods([])
+        if (seq === searchSeqRef.current) setFilteredFoods([])
       } finally {
-        setLoadingFoods(false)
+        if (seq === searchSeqRef.current) setLoadingFoods(false)
       }
     }
 
@@ -152,7 +193,18 @@ export default function SearchOverlay({ isOpen, onClose, searchValue, onSearchCh
 
   const handleFoodClick = (food) => {
     saveRecentSearch(food.name)
-    navigate(`/food/user/search?q=${encodeURIComponent(food.name)}`)
+    // A restaurant opens directly; a dish lists every restaurant serving it.
+    navigate(
+      food.type === "restaurant" && food.restaurantId
+        ? `/food/user/restaurants/${food.restaurantId}`
+        : `/food/user/search?q=${encodeURIComponent(food.name)}`
+    )
+    onClose()
+    onSearchChange("")
+  }
+
+  const handleCategoryClick = (category) => {
+    navigate(`/food/user/search?cat=${encodeURIComponent(category._id)}`)
     onClose()
     onSearchChange("")
   }
@@ -238,6 +290,41 @@ export default function SearchOverlay({ isOpen, onClose, searchValue, onSearchCh
             ))}
           </div>
         </div>
+
+        {/* Categories */}
+        {searchValue.trim() === "" && categories.length > 0 && (
+          <div className="mb-6" style={{ animation: 'fadeIn 0.3s ease-out 0.15s both' }}>
+            <h3 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mb-4">Categories</h3>
+            <div className="flex gap-4 overflow-x-auto scrollbar-hide pb-1">
+              {categories.map((category) => (
+                <button
+                  key={category._id}
+                  type="button"
+                  onClick={() => handleCategoryClick(category)}
+                  className="flex flex-col items-center gap-2 w-16 sm:w-20 shrink-0 group"
+                >
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full overflow-hidden bg-gray-100 dark:bg-gray-800 shadow-sm group-hover:shadow-md transition-shadow">
+                    {category.image ? (
+                      <img
+                        src={getMediaUrl(category.image)}
+                        alt={category.name}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <Search className="h-5 w-5 text-gray-400" />
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-xs font-semibold text-gray-800 dark:text-gray-200 text-center line-clamp-2 group-hover:text-[#FB4F01]">
+                    {category.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Food Grid */}
         <div

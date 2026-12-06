@@ -57,11 +57,19 @@ export default function ProfessionalSearch() {
   // Last q we put in the URL ourselves, so the URL -> input sync below ignores our own writes.
   const lastWrittenQueryRef = useRef(urlQuery)
   
-  const [results, setResults] = useState({ restaurants: [], dishes: [] })
+  const [results, setResults] = useState({ restaurants: [], dishes: [], items: [] })
   const [loading, setLoading] = useState(false)
   const [categories, setCategories] = useState([])
   const [selectedCategoryId, setSelectedCategoryId] = useState(searchParams.get("cat") || null)
   const [history, setHistory] = useState([])
+  // Zone detection fires a second search; only the latest request may write results.
+  const searchSeqRef = useRef(0)
+
+  // A category link from the search overlay (or browser back/forward) changes only the URL.
+  const urlCategoryId = searchParams.get("cat") || null
+  useEffect(() => {
+    setSelectedCategoryId(urlCategoryId)
+  }, [urlCategoryId])
 
   // URL query change hone par query state sync karein
   useEffect(() => {
@@ -77,17 +85,18 @@ export default function ProfessionalSearch() {
   useEffect(() => {
     const savedHistory = localStorage.getItem(SEARCH_HISTORY_KEY)
     if (savedHistory) setHistory(JSON.parse(savedHistory))
-    fetchCategories()
   }, [])
 
-  const fetchCategories = async () => {
-    try {
-      const res = await searchAPI.getAdminCategories({ zoneId })
-      if (res.data?.success) setCategories(res.data.data.categories)
-    } catch (err) {
-      console.error("Failed to fetch categories", err)
-    }
-  }
+  // Refetch once the zone is known so zone-specific categories show up.
+  useEffect(() => {
+    let cancelled = false
+    searchAPI.getAdminCategories(zoneId ? { zoneId } : {})
+      .then((res) => {
+        if (!cancelled && res.data?.success) setCategories(res.data.data.categories || [])
+      })
+      .catch((err) => console.error("Failed to fetch categories", err))
+    return () => { cancelled = true }
+  }, [zoneId])
 
   const addToHistory = (term) => {
     const newHistory = [term, ...history.filter(h => h !== term)].slice(0, 5)
@@ -96,11 +105,13 @@ export default function ProfessionalSearch() {
   }
 
   const performSearch = useCallback(async (searchTerm, catId) => {
+    const seq = ++searchSeqRef.current
     if (!searchTerm && !catId) {
-      setResults({ restaurants: [], dishes: [] })
+      setResults({ restaurants: [], dishes: [], items: [] })
+      setLoading(false)
       return
     }
-    
+
     setLoading(true)
     try {
       const res = await searchAPI.unifiedSearch({
@@ -108,26 +119,30 @@ export default function ProfessionalSearch() {
         categoryId: catId,
         lat: userCoords?.latitude,
         lng: userCoords?.longitude,
-        zoneId
+        zoneId,
+        limit: catId ? 50 : 20
       })
-      
+      if (seq !== searchSeqRef.current) return
+
       if (res.data?.success) {
         // Grouping results into Restaurants and potential Dishes
         const all = res.data.data.restaurants || []
         setResults({
           restaurants: all.filter(r => r.matchType === 'restaurant' || !r.matchType),
-          dishes: all.filter(r => r.matchType === 'food')
+          dishes: all.filter(r => r.matchType === 'food'),
+          items: res.data.data.items || []
         })
       } else {
-        setResults({ restaurants: [], dishes: [] })
+        setResults({ restaurants: [], dishes: [], items: [] })
       }
     } catch (err) {
+      if (seq !== searchSeqRef.current) return
       console.error("Search failed", err)
-      setResults({ restaurants: [], dishes: [] })
+      setResults({ restaurants: [], dishes: [], items: [] })
     } finally {
-      setLoading(false)
+      if (seq === searchSeqRef.current) setLoading(false)
     }
-  }, [userCoords, zoneId])
+  }, [userCoords?.latitude, userCoords?.longitude, zoneId])
 
   useEffect(() => {
     performSearch(debouncedQuery, selectedCategoryId)
@@ -153,7 +168,7 @@ export default function ProfessionalSearch() {
     setSelectedCategoryId(null)
     // Also drops location.state.query, which would otherwise bring the old text back on reload.
     navigate(location.pathname, { replace: true, state: null })
-    setResults({ restaurants: [], dishes: [] })
+    setResults({ restaurants: [], dishes: [], items: [] })
     inputRef.current?.focus()
   }
 
@@ -293,6 +308,61 @@ export default function ProfessionalSearch() {
         {!loading && (query || selectedCategoryId) && (
           <div className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-300">
             
+            {/* Category Items Section */}
+            {selectedCategoryId && results.items.length > 0 && (
+              <section>
+                <div className="flex items-center gap-2 mb-4">
+                   <div className="w-1 h-5 bg-[#FB4F01] rounded-full" />
+                   <h2 className="text-lg font-bold dark:text-white">
+                     {categories.find((c) => c._id === selectedCategoryId)?.name || "Items"} ({results.items.length})
+                   </h2>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {results.items.map((item) => {
+                    const itemImage = getMediaUrl(item.image || (Array.isArray(item.images) && item.images[0]))
+                    return (
+                      <Link
+                        key={item._id}
+                        to={`/food/user/restaurants/${item.restaurant?._id || item.restaurantId}?dish=${item._id}`}
+                        className="flex flex-col bg-white dark:bg-zinc-900 rounded-2xl overflow-hidden shadow-sm border border-slate-100 dark:border-zinc-800 hover:shadow-md transition-shadow group"
+                      >
+                        <div className="relative aspect-square bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                          {itemImage ? (
+                            <img
+                              src={itemImage}
+                              alt={item.name}
+                              loading="lazy"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              onError={(e) => (e.target.src = "/placeholder-dish.jpg")}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center">
+                              <Utensils className="w-8 h-8 text-slate-300" />
+                            </div>
+                          )}
+                          <div className={`absolute top-2 left-2 w-4 h-4 border bg-white rounded-sm p-0.5 ${item.foodType === 'Veg' ? 'border-green-600' : 'border-red-600'}`}>
+                            <div className={`w-full h-full rounded-full ${item.foodType === 'Veg' ? 'bg-green-600' : 'bg-red-600'}`} />
+                          </div>
+                        </div>
+                        <div className="p-2.5 flex-1 flex flex-col">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2">{item.name}</h3>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
+                            {item.restaurant?.restaurantName}
+                          </p>
+                          <div className="mt-auto pt-1.5 flex items-center gap-1.5">
+                            <span className="text-sm font-bold text-slate-900 dark:text-white">₹{item.price}</span>
+                            {item.originalPrice > item.price && (
+                              <span className="text-[11px] text-slate-400 line-through">₹{item.originalPrice}</span>
+                            )}
+                          </div>
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Dish Results Section */}
             {results.dishes.length > 0 && (
               <section>
@@ -391,7 +461,7 @@ export default function ProfessionalSearch() {
             )}
 
             {/* Empty State */}
-            {!loading && results.restaurants.length === 0 && results.dishes.length === 0 && (
+            {!loading && results.restaurants.length === 0 && results.dishes.length === 0 && results.items.length === 0 && (
               <div className="flex flex-col items-center justify-center py-20 text-center">
                  <div className="w-20 h-20 bg-slate-100 dark:bg-zinc-900 rounded-full flex items-center justify-center mb-4">
                     <Search className="w-8 h-8 text-slate-300" />
