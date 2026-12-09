@@ -34,11 +34,29 @@ module.exports = {
             name: 'itzo-backend',
             script: path.join(CWD, 'server.js'),
             cwd: CWD,
-            exec_mode: 'fork',
-            instances: 1,
+            // 2 cluster instances behind PM2's load balancer. Needs SOCKET_STANDALONE=true:
+            // in-process Socket.IO would break across instances without sticky sessions.
+            exec_mode: 'cluster',
+            instances: 2,
             autorestart: true,
             // Heap was sitting at ~90% before this; restart rather than let V8 thrash.
             max_memory_restart: '600M',
+            kill_timeout: 10000,
+            time: true,
+            env: { NODE_ENV: 'production' },
+        },
+
+        // Standalone Socket.IO server on SOCKET_PORT (default 5001, set in .env).
+        // Used when SOCKET_STANDALONE=true; the API then only emits via Redis.
+        // Remove this entry if you keep sockets inside itzo-backend (SOCKET_STANDALONE=false).
+        {
+            name: 'itzo-socket',
+            script: path.join(CWD, 'socket-server.js'),
+            cwd: CWD,
+            exec_mode: 'fork',
+            instances: 1,
+            autorestart: true,
+            max_memory_restart: '500M',
             kill_timeout: 10000,
             time: true,
             env: { NODE_ENV: 'production' },

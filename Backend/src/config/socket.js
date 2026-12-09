@@ -1,4 +1,6 @@
 import { Server } from 'socket.io';
+import { createClient } from 'redis';
+import { Emitter } from '@socket.io/redis-emitter';
 import { config } from './env.js';
 import { isOriginAllowed } from './cors.js';
 import { logger } from '../utils/logger.js';
@@ -485,10 +487,39 @@ export const initSocket = async (server) => {
  * @returns {Server | null}
  */
 export const getIO = () => {
+    if (!io && config.socketStandalone) {
+        return getEmitterIO();
+    }
     if (!io) {
         logger.warn('Socket.IO not initialized');
     }
     return io;
+};
+
+/**
+ * Emit-only stand-in for the Socket.IO server, used by the API/worker processes when
+ * SOCKET_STANDALONE=true. Supports io.to(room).emit(...) / io.emit(...), which is all
+ * the callers use; events are relayed to socket-server.js through Redis.
+ */
+let emitterIO = null;
+let emitterInit = false;
+const getEmitterIO = () => {
+    if (emitterInit) return emitterIO;
+    emitterInit = true;
+    if (!config.redisEnabled || !config.redisUrl) {
+        logger.error('SOCKET_STANDALONE=true needs REDIS_ENABLED=true and REDIS_URL; realtime emits are disabled');
+        return null;
+    }
+    try {
+        const pubClient = createClient({ url: config.redisUrl });
+        pubClient.on('error', (err) => logger.error(`Socket.IO emitter Redis client: ${err.message}`));
+        pubClient.connect().catch((err) => logger.error(`Socket.IO emitter Redis connect failed: ${err.message}`));
+        emitterIO = new Emitter(pubClient);
+        logger.info('Socket.IO emitter attached (standalone socket server)');
+    } catch (err) {
+        logger.error(`Socket.IO emitter init failed: ${err.message}`);
+    }
+    return emitterIO;
 };
 
 export const rooms = roomNames;
