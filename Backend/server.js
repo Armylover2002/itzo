@@ -17,6 +17,9 @@ import { ensureQuickCommerceSeedData } from './src/modules/quick-commerce/servic
 import { initPrivacySettingsCache } from './src/modules/common/utils/privacySettingsCache.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10000;
+// Under PM2 cluster mode every instance runs this file. Periodic jobs must run on one
+// instance only (NODE_APP_INSTANCE=0); HTTP serving runs on all of them.
+const isPrimaryInstance = !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
 let server = null;
 let expireOffersInterval = null;
 let fssaiExpiryInterval = null;
@@ -64,7 +67,13 @@ const startServer = async () => {
         const httpServer = http.createServer(app);
 
         // 3. Initialize Socket.IO with the HTTP server (Redis adapter when Redis enabled)
-        await initSocket(httpServer);
+        // With SOCKET_STANDALONE=true, sockets are served by socket-server.js (SOCKET_PORT);
+        // this process only emits to them through the Redis emitter (see getIO()).
+        if (config.socketStandalone) {
+            logger.info(`Socket.IO is standalone; not attaching to API server (see socket-server.js, port ${config.socketPort})`);
+        } else {
+            await initSocket(httpServer);
+        }
 
         if (config.redisEnabled) {
             await connectRedis();
@@ -96,7 +105,7 @@ const startServer = async () => {
         }
         
         // 5a. Watchdog: Recover stuck orders from previous run
-        try {
+        if (isPrimaryInstance) try {
             const { recoverStuckOrders } = await import('./src/modules/food/orders/services/order.service.js');
             await recoverStuckOrders();
         } catch (err) {
@@ -133,8 +142,10 @@ const startServer = async () => {
                 logger.error(`Expire offers error: ${err.message}`);
             }
         };
-        runExpire();
-        expireOffersInterval = setInterval(runExpire, 5 * 60 * 1000);
+        if (isPrimaryInstance) {
+            runExpire();
+            expireOffersInterval = setInterval(runExpire, 5 * 60 * 1000);
+        }
 
         const runFssaiExpirySync = async () => {
             try {
@@ -143,8 +154,10 @@ const startServer = async () => {
                 logger.error(`FSSAI expiry sync error: ${err.message}`);
             }
         };
-        runFssaiExpirySync();
-        fssaiExpiryInterval = setInterval(runFssaiExpirySync, 60 * 60 * 1000);
+        if (isPrimaryInstance) {
+            runFssaiExpirySync();
+            fssaiExpiryInterval = setInterval(runFssaiExpirySync, 60 * 60 * 1000);
+        }
 
         const runSellerLicenseExpirySync = async () => {
             try {
@@ -153,8 +166,10 @@ const startServer = async () => {
                 logger.error(`Seller License expiry sync error: ${err.message}`);
             }
         };
-        runSellerLicenseExpirySync();
-        const sellerLicenseExpiryInterval = setInterval(runSellerLicenseExpirySync, 60 * 60 * 1000);
+        if (isPrimaryInstance) {
+            runSellerLicenseExpirySync();
+            setInterval(runSellerLicenseExpirySync, 60 * 60 * 1000);
+        }
 
         const runFoodScheduledReconcile = async () => {
             try {
@@ -168,8 +183,10 @@ const startServer = async () => {
                 logger.error(`Food scheduled reconcile error: ${err.message}`);
             }
         };
-        runFoodScheduledReconcile();
-        foodScheduledReconcileInterval = setInterval(runFoodScheduledReconcile, 60 * 1000);
+        if (isPrimaryInstance) {
+            runFoodScheduledReconcile();
+            foodScheduledReconcileInterval = setInterval(runFoodScheduledReconcile, 60 * 1000);
+        }
 
         // HRMS Report Absent Cron — runs every 24 hours (recommended to start at ~11 PM IST)
         const runReportAbsent = async () => {
@@ -180,7 +197,7 @@ const startServer = async () => {
             }
         };
         // Run once at startup (will only affect if startup happens after 10 PM) then every 24h
-        reportAbsentInterval = setInterval(runReportAbsent, 24 * 60 * 60 * 1000);
+        if (isPrimaryInstance) reportAbsentInterval = setInterval(runReportAbsent, 24 * 60 * 60 * 1000);
 
         process.on('SIGINT', () => gracefulShutdown('SIGINT'));
         process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

@@ -110,6 +110,11 @@ export const config = {
 
     // Socket.io
     socketCorsOrigin: process.env.SOCKET_CORS_ORIGIN || '*',
+    // SOCKET_STANDALONE=true: Socket.IO runs in its own process (socket-server.js) on SOCKET_PORT;
+    // the API and workers only emit through the Redis emitter. Requires REDIS_ENABLED=true.
+    socketStandalone: process.env.SOCKET_STANDALONE === 'true',
+    socketPort: Number(process.env.SOCKET_PORT) || 5001,
+    socketHost: process.env.SOCKET_HOST || process.env.HOST || '0.0.0.0',
 
     // Razorpay (payments)
     razorpayKeyId: process.env.RAZORPAY_KEY_ID,
