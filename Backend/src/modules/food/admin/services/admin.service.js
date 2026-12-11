@@ -4969,6 +4969,64 @@ export async function getRestaurantAddonsAdmin(query = {}) {
     return { addons, total, page, limit };
 }
 
+export async function createRestaurantAddonAdmin(body = {}, performer = null) {
+    const restaurantId = String(body.restaurantId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(restaurantId)) {
+        throw new ValidationError('Valid restaurant is required');
+    }
+    const rid = new mongoose.Types.ObjectId(restaurantId);
+    const restaurant = await FoodRestaurant.findById(rid).select('_id').lean();
+    if (!restaurant) throw new ValidationError('Restaurant not found');
+
+    const name = String(body.name || '').trim();
+    if (!name) throw new ValidationError('Add-on name is required');
+    if (name.length > 200) throw new ValidationError('Add-on name is too long');
+
+    const price = Number(body.price);
+    if (!Number.isFinite(price) || price < 0) throw new ValidationError('Price must be a valid positive number');
+
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exists = await FoodAddon.findOne({
+        restaurantId: rid,
+        isDeleted: { $ne: true },
+        'draft.name': { $regex: `^${escaped}$`, $options: 'i' }
+    })
+        .select('_id')
+        .lean();
+    if (exists?._id) throw new ValidationError('Add-on already exists');
+
+    const image = String(body.image || '').trim();
+    const images = Array.isArray(body.images)
+        ? body.images.map((img) => (typeof img === 'string' ? img : img?.url)).filter(Boolean).slice(0, 10)
+        : image ? [image] : [];
+
+    const payload = {
+        name,
+        description: String(body.description || '').trim(),
+        price,
+        image,
+        images,
+        foodType: body.foodType === 'Non-Veg' ? 'Non-Veg' : 'Veg'
+    };
+
+    // Admin-created add-ons skip the approval queue and go live immediately.
+    const doc = await FoodAddon.create({
+        restaurantId: rid,
+        draft: payload,
+        published: payload,
+        approvalStatus: 'approved',
+        rejectionReason: '',
+        requestedAt: new Date(),
+        approvedAt: new Date(),
+        rejectedAt: null,
+        approvedBy: performer,
+        isAvailable: body.isAvailable !== false,
+        isDeleted: false
+    });
+
+    return doc.toObject();
+}
+
 export async function updateRestaurantAddonAdmin(addonId, body) {
     if (!addonId || !mongoose.Types.ObjectId.isValid(String(addonId))) return null;
     const _id = new mongoose.Types.ObjectId(String(addonId));

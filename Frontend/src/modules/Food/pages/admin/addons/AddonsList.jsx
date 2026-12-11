@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { Eye, Loader2, Search, Trash2, Pencil } from "lucide-react"
+import { Eye, Loader2, Search, Trash2, Pencil, Plus } from "lucide-react"
 import { Switch } from "@food/components/ui/switch"
 import { adminAPI, uploadAPI } from "@food/api"
 import { toast } from "sonner"
@@ -79,6 +79,10 @@ export default function AddonsList() {
     return canPerformAdminPermissionAction(currentUser, resolvedPermissions, "food::food_management::foods::addons", "edit")
   }, [currentUser, resolvedPermissions])
 
+  const canCreate = useMemo(() => {
+    return canPerformAdminPermissionAction(currentUser, resolvedPermissions, "food::food_management::foods::addons", "create")
+  }, [currentUser, resolvedPermissions])
+
   const canDelete = useMemo(() => {
     return canPerformAdminPermissionAction(currentUser, resolvedPermissions, "food::food_management::foods::addons", "delete")
   }, [currentUser, resolvedPermissions])
@@ -95,6 +99,84 @@ export default function AddonsList() {
   const [editForm, setEditForm] = useState({ name: "", price: "", description: "", isAvailable: true })
   const [editImagePreview, setEditImagePreview] = useState("")
   const [editImageFile, setEditImageFile] = useState(null)
+
+  const emptyCreateForm = { restaurantId: "", name: "", price: "", description: "", foodType: "Veg", isAvailable: true }
+  const [showCreateModal, setShowCreateModal] = useState(false)
+  const [createForm, setCreateForm] = useState(emptyCreateForm)
+  const [createImageFile, setCreateImageFile] = useState(null)
+  const [createImagePreview, setCreateImagePreview] = useState("")
+  const [restaurantOptions, setRestaurantOptions] = useState([])
+  const [reloadKey, setReloadKey] = useState(0)
+
+  const openCreateModal = async () => {
+    if (!canCreate) {
+      toast.error("Permission denied")
+      return
+    }
+    setCreateForm(emptyCreateForm)
+    setCreateImageFile(null)
+    setCreateImagePreview("")
+    setShowCreateModal(true)
+    if (restaurantOptions.length > 0) return
+    try {
+      const response = await adminAPI.getRestaurants({ limit: 1000, status: "approved" })
+      const list = response?.data?.data?.restaurants || response?.data?.restaurants || []
+      setRestaurantOptions(
+        (Array.isArray(list) ? list : [])
+          .map((r) => ({ id: String(r._id || r.id), name: r.restaurantName || r.name || "Unnamed" }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      )
+    } catch (error) {
+      debugError("Load restaurants failed:", error)
+      toast.error("Failed to load restaurants")
+    }
+  }
+
+  const handleCreateAddon = async () => {
+    if (!canCreate) {
+      toast.error("Permission denied")
+      return
+    }
+    if (!createForm.restaurantId) {
+      toast.error("Select a restaurant")
+      return
+    }
+    if (!createForm.name.trim()) {
+      toast.error("Name is required")
+      return
+    }
+    const priceNum = Number(createForm.price)
+    if (createForm.price === "" || Number.isNaN(priceNum) || priceNum < 0) {
+      toast.error("Enter a valid price")
+      return
+    }
+    try {
+      setSubmittingAction(true)
+      let imageUrl = ""
+      if (createImageFile) {
+        const uploadRes = await uploadAPI.uploadMedia(createImageFile, { folder: "appzeto/admin/addons" })
+        imageUrl = uploadRes?.data?.data?.url || uploadRes?.data?.url || ""
+      }
+      await adminAPI.createRestaurantAddon({
+        restaurantId: createForm.restaurantId,
+        name: createForm.name.trim(),
+        price: priceNum,
+        description: createForm.description.trim(),
+        foodType: createForm.foodType,
+        isAvailable: createForm.isAvailable,
+        image: imageUrl,
+        images: imageUrl ? [imageUrl] : [],
+      })
+      toast.success("Add-on created")
+      setShowCreateModal(false)
+      setReloadKey((k) => k + 1)
+    } catch (error) {
+      debugError("Create add-on failed:", error)
+      toast.error(error?.response?.data?.message || "Failed to create add-on")
+    } finally {
+      setSubmittingAction(false)
+    }
+  }
 
   useEffect(() => {
     const fetchAddons = async () => {
@@ -123,7 +205,7 @@ export default function AddonsList() {
 
     const t = setTimeout(fetchAddons, 250)
     return () => clearTimeout(t)
-  }, [searchQuery])
+  }, [searchQuery, reloadKey])
 
   const filteredAddons = useMemo(() => {
     const result = Array.isArray(addons) ? [...addons] : []
@@ -261,7 +343,18 @@ export default function AddonsList() {
             <div className="text-sm text-slate-500 mt-1">Manage add-ons submitted by restaurants.</div>
           </div>
 
-          <div className="flex items-center gap-2" />
+          <div className="flex items-center gap-2">
+            {canCreate && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                Add add-on
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -445,6 +538,122 @@ export default function AddonsList() {
               ) : null}
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showCreateModal} onOpenChange={setShowCreateModal}>
+        <DialogContent className="max-w-md p-0 overflow-hidden">
+          <DialogHeader className="px-6 py-4 border-b border-slate-200 bg-slate-50">
+            <DialogTitle className="text-lg font-semibold text-slate-900">Add Add-on</DialogTitle>
+          </DialogHeader>
+          <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Restaurant</label>
+              <select
+                value={createForm.restaurantId}
+                onChange={(e) => setCreateForm((prev) => ({ ...prev, restaurantId: e.target.value }))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+              >
+                <option value="">Select restaurant</option>
+                {restaurantOptions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-start gap-3">
+              {createImagePreview ? (
+                <img src={createImagePreview} alt="Preview" className="w-16 h-16 rounded-md object-cover border" />
+              ) : (
+                <div className="w-16 h-16 rounded-md border border-dashed border-slate-300 flex items-center justify-center text-xs text-slate-500">
+                  No image
+                </div>
+              )}
+              <div className="flex-1">
+                <label className="block text-sm font-medium text-slate-700 mb-1">Image</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    if (!file) return
+                    setCreateImageFile(file)
+                    setCreateImagePreview(URL.createObjectURL(file))
+                  }}
+                  className="text-sm"
+                  disabled={submittingAction}
+                />
+                <p className="text-xs text-slate-500">PNG, JPG, WEBP up to 5MB</p>
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Name</label>
+              <input
+                type="text"
+                value={createForm.name}
+                onChange={(e) => setCreateForm((prev) => ({ ...prev, name: e.target.value }))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Price</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={createForm.price}
+                  onChange={(e) => setCreateForm((prev) => ({ ...prev, price: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Type</label>
+                <select
+                  value={createForm.foodType}
+                  onChange={(e) => setCreateForm((prev) => ({ ...prev, foodType: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  <option value="Veg">Veg</option>
+                  <option value="Non-Veg">Non-Veg</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
+              <textarea
+                rows={3}
+                value={createForm.description}
+                onChange={(e) => setCreateForm((prev) => ({ ...prev, description: e.target.value }))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch
+                checked={createForm.isAvailable}
+                onCheckedChange={(checked) => setCreateForm((prev) => ({ ...prev, isAvailable: checked }))}
+              />
+              <span className="text-sm text-slate-700">Available</span>
+            </div>
+          </div>
+          <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(false)}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleCreateAddon}
+              disabled={submittingAction}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {submittingAction ? "Saving..." : "Create"}
+            </button>
+          </div>
         </DialogContent>
       </Dialog>
 
